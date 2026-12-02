@@ -106,6 +106,8 @@ Route::prefix('v1')->group(function () {
 
         // WhatsApp
         Route::get('whatsapp/signup-config', [WhatsAppConnectionController::class, 'signupConfig']);
+        Route::post('whatsapp/embedded-signup/diagnostic', [WhatsAppConnectionController::class, 'embeddedSignupDiagnostic'])
+            ->middleware(['business.role:owner', 'throttle:60,1']);
         Route::post('whatsapp/embedded-signup', [WhatsAppConnectionController::class, 'embeddedSignup'])
             ->middleware(['business.role:owner', 'throttle:10,1']);
         Route::apiResource('whatsapp/connections', WhatsAppConnectionController::class)

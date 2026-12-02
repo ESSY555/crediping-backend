@@ -65,6 +65,7 @@ class FinanceAndReportingTest extends TestCase
         $this->actingAs($owner)->postJson('/api/v1/users/invite', ['name' => 'Mani', 'email' => 'mani@example.com', 'role' => 'manager'])->assertUnprocessable();
 
         $manager = User::find($member['id']);
+        $manager->forceFill(['email_verified_at' => now()])->save();
         $this->actingAs($manager)->getJson('/api/v1/users')->assertOk()->assertJsonCount(2, 'data');
         $this->actingAs($manager)->postJson("/api/v1/payments/{$payment['id']}/reverse")->assertForbidden();
         $this->actingAs($manager)->postJson('/api/v1/users/invite', ['name' => 'X', 'email' => 'x@example.com', 'role' => 'manager'])->assertForbidden();
@@ -93,7 +94,7 @@ class FinanceAndReportingTest extends TestCase
         Queue::assertPushed(SendWhatsAppMessage::class, 1);
 
         $this->actingAs($user)->postJson("/api/v1/invoices/{$invoice->id}/remind", ['message' => 'Please pay {{invoice_number}}'])->assertCreated()
-            ->assertJsonPath('data.body', 'Please pay {{invoice_number}}');
+            ->assertJsonPath('data.body', "Please pay {{invoice_number}}\n\nfrom {$business->name}");
 
         $this->actingAs($user)->postJson('/api/v1/payments', ['invoice_id' => $invoice->id, 'amount' => 50, 'payment_method' => 'cash'])->assertCreated();
         $this->actingAs($user)->deleteJson("/api/v1/invoices/{$invoice->id}")->assertUnprocessable();

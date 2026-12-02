@@ -180,7 +180,7 @@ class AutomationTest extends TestCase
             $this->assertDatabaseHas('reminder_logs', ['invoice_id' => $invoice->id, 'status' => 'sent']);
         }
         $this->assertDatabaseMissing('reminder_logs', ['invoice_id' => $paid->id]);
-        $this->assertDatabaseHas('messages', ['customer_id' => $customer->id, 'template_id' => $template->id, 'body' => "Hello {$customer->name}, invoice {$overdue7->invoice_number} balance USD 100.00."]);
+        $this->assertDatabaseHas('messages', ['customer_id' => $customer->id, 'template_id' => $template->id, 'body' => "Hello {$customer->name}, invoice {$overdue7->invoice_number} balance USD 100.00.\n\nfrom {$business->name}"]);
 
         // Running again the same day skips everything already reminded.
         $again = $this->asTenant($business->id, fn () => app(ReminderService::class)->run());

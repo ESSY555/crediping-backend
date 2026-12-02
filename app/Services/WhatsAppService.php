@@ -110,11 +110,11 @@ class WhatsAppService
 
         $body = $this->appendSignature($body, $business?->name, null);
 
+        // The custom-message template already has its own business_name
+        // parameter, so the typed text stays as the operator wrote it.
         if ($template && $this->isCustomMessageTemplate($template) && isset($variables['message'])) {
-            $rawMessage = (string) ($typedBody ?: $variables['message']);
             $variables['message'] = WhatsAppCloudApi::sanitizeTemplateParam(
-                $this->appendSignature($rawMessage, $business?->name, null),
-                $rawMessage,
+                (string) ($typedBody ?: $variables['message']),
             );
         }
 

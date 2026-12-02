@@ -10,6 +10,7 @@ use App\Services\WhatsAppService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Tests\Concerns\CreatesTenants;
 use Tests\TestCase;
 
@@ -62,6 +63,11 @@ class WhatsAppEmbeddedSignupTest extends TestCase
     public function test_signup_config_reports_availability(): void
     {
         [$user] = $this->membership();
+        config([
+            'services.whatsapp.app_id' => null,
+            'services.whatsapp.app_secret' => null,
+            'services.whatsapp.embedded_signup_config_id' => null,
+        ]);
 
         $this->actingAs($user)->getJson('/api/v1/whatsapp/signup-config')->assertOk()
             ->assertJsonPath('data.embedded_signup.enabled', false)->assertJsonPath('data.embedded_signup.config_id', null);
@@ -73,6 +79,30 @@ class WhatsAppEmbeddedSignupTest extends TestCase
             ->assertJsonPath('data.embedded_signup.config_id', 'cfg-1')
             ->assertJsonPath('data.embedded_signup.graph_version', 'v22.0')
             ->assertJsonPath('data.manual_connect', false);
+    }
+
+    public function test_embedded_signup_diagnostics_are_written_to_the_laravel_log(): void
+    {
+        [$user, $business] = $this->membership();
+
+        Log::shouldReceive('warning')->once()->withArgs(function (string $message, array $context) use ($user, $business): bool {
+            $this->assertSame('WhatsApp Embedded Signup did not complete in the browser.', $message);
+            $this->assertSame($business->id, $context['business_id']);
+            $this->assertSame($user->id, $context['user_id']);
+            $this->assertSame('login_callback', $context['stage']);
+            $this->assertSame('unknown', $context['status']);
+            $this->assertSame('135000', $context['error_code']);
+            $this->assertSame('Meta returned no authorization code. popup closed.', $context['error_message']);
+
+            return true;
+        });
+
+        $this->actingAs($user)->postJson('/api/v1/whatsapp/embedded-signup/diagnostic', [
+            'stage' => 'login_callback',
+            'status' => 'unknown',
+            'error_code' => '135000',
+            'error_message' => "Meta returned no authorization code.\n popup closed.",
+        ])->assertOk();
     }
 
     public function test_connect_turns_the_popup_code_into_a_working_connection(): void
@@ -111,7 +141,7 @@ class WhatsAppEmbeddedSignupTest extends TestCase
         Http::assertSent(fn (Request $r) => str_contains($r->url(), '/phone-9/register') && $r['pin'] === $connection->pin_encrypted);
         Http::assertSent(fn (Request $r) => str_contains($r->url(), '/cl-1/whatsapp_credit_sharing_and_attach') && $r->hasHeader('Authorization', 'Bearer platform-token') && $r['waba_id'] === 'waba-9');
         // Four templates submitted (the fifth already existed on the WABA), with positional placeholders.
-        Http::assertSentCount(1 + 1 + 1 + 1 + 1 + 1 + 4);
+        Http::assertSentCount(1 + 1 + 1 + 1 + 1 + 1 + 1 + 4);
         Http::assertSent(fn (Request $r) => $r->method() === 'POST' && str_ends_with($r->url(), '/waba-9/message_templates')
             && $r['name'] === 'flowcrm_invoice_sent' && $r['category'] === 'UTILITY'
             && str_contains($r['components'][0]['text'], '{{1}}') && !str_contains($r['components'][0]['text'], 'customer_name'));
@@ -224,5 +254,63 @@ class WhatsAppEmbeddedSignupTest extends TestCase
         (new ProcessWhatsAppWebhook(['entry' => [['id' => 'waba-unknown', 'changes' => [['field' => 'account_update', 'value' => ['event' => 'DISABLED_UPDATE']]]]]]))
             ->handle(app(WhatsAppService::class), app(WhatsAppOnboardingService::class));
         $this->assertTrue(true);
+    }
+
+    public function test_signup_rejects_a_waba_or_phone_the_token_was_not_granted(): void
+    {
+        $this->configure();
+        $this->fakeGraph();
+        [$user, $business] = $this->membership();
+
+        $this->actingAs($user)->postJson('/api/v1/whatsapp/embedded-signup', [
+            'code' => 'popup-code',
+            'waba_id' => 'waba-9/../oauth',
+        ])->assertUnprocessable()->assertJsonValidationErrors('waba_id');
+        Http::assertNothingSent();
+
+        $this->actingAs($user)->postJson('/api/v1/whatsapp/embedded-signup', [
+            'code' => 'popup-code',
+            'waba_id' => 'waba-other',
+            'phone_number_id' => 'phone-9',
+        ])->assertUnprocessable()->assertJsonPath('errors.code.0', 'The WhatsApp account from the signup window does not match the account Meta authorized. Start the connection again.');
+
+        $this->actingAs($user)->postJson('/api/v1/whatsapp/embedded-signup', [
+            'code' => 'popup-code',
+            'waba_id' => 'waba-9',
+            'phone_number_id' => 'phone-other',
+        ])->assertUnprocessable()->assertJsonPath('errors.code.0', 'The phone number from the signup window is not on this WhatsApp account. Start the connection again.');
+
+        $this->assertDatabaseMissing('whatsapp_connections', ['business_id' => $business->id]);
+    }
+
+    public function test_webhook_delivers_to_the_business_that_currently_owns_the_number(): void
+    {
+        [$user, $previous] = $this->membership('Previous');
+        $stale = $this->connectionFor($previous, 'phone-shared');
+        $stale->update(['status' => 'disconnected']);
+
+        [, $current] = $this->membership('Current');
+        $this->connectionFor($current, 'phone-shared');
+
+        (new ProcessWhatsAppWebhook([
+            'object' => 'whatsapp_business_account',
+            'entry' => [[
+                'changes' => [[
+                    'value' => [
+                        'metadata' => ['phone_number_id' => 'phone-shared'],
+                        'messages' => [[
+                            'from' => '2348099990000',
+                            'id' => 'wamid.shared',
+                            'type' => 'text',
+                            'text' => ['body' => 'Hello'],
+                        ]],
+                    ],
+                ]],
+            ]],
+        ]))->handle(app(WhatsAppService::class), app(WhatsAppOnboardingService::class));
+
+        $this->assertDatabaseHas('customers', ['business_id' => $current->id, 'phone' => '+2348099990000']);
+        $this->assertDatabaseMissing('customers', ['business_id' => $previous->id, 'phone' => '+2348099990000']);
+        $this->assertNotNull($user);
     }
 }

@@ -22,7 +22,7 @@ class WhatsAppCloudApi
     /** Read on every call so configuration changes (and tests) take effect immediately. */
     private function baseUrl(): string
     {
-        return rtrim($this->baseUrlOverride ?? config('services.whatsapp.graph_url', 'https://graph.facebook.com/v20.0'), '/');
+        return rtrim($this->baseUrlOverride ?? config('services.whatsapp.graph_url', 'https://graph.facebook.com/v22.0'), '/');
     }
 
     /**
@@ -155,6 +155,15 @@ class WhatsAppCloudApi
         }
 
         $this->call(fn () => Http::withToken($token)->acceptJson()->timeout(15)->post("{$this->baseUrl()}/{$wabaId}/subscribed_apps"));
+    }
+
+    /**
+     * Remove our app from the WABA's subscribed apps (used on disconnect).
+     */
+    public function unsubscribeApp(string $token, string $wabaId): void
+    {
+        $this->call(fn () => Http::withToken($token)->acceptJson()->timeout(20)
+            ->delete("{$this->baseUrl()}/{$wabaId}/subscribed_apps"));
     }
 
     /** Public HTTPS webhook Meta can reach. Local http:// URLs are skipped. */

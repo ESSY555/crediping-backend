@@ -57,7 +57,13 @@ class ProcessWhatsAppWebhook implements ShouldQueue
             return;
         }
 
-        $connection = WhatsAppConnection::withoutGlobalScopes()->where('phone_number_id', $phoneId)->first();
+        // A disconnected row can share a phone number id with the business that
+        // currently owns it. Always prefer the live connection.
+        $connection = WhatsAppConnection::withoutGlobalScopes()
+            ->where('phone_number_id', $phoneId)
+            ->orderByRaw("CASE WHEN status = 'active' THEN 0 WHEN status = 'error' THEN 1 ELSE 2 END")
+            ->orderByDesc('id')
+            ->first();
         if (!$connection) {
             Log::warning("WhatsApp webhook for unknown phone_number_id {$phoneId}");
             return;

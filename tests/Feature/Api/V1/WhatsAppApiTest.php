@@ -15,6 +15,7 @@ class WhatsAppApiTest extends TestCase
 
     public function test_connection_token_is_encrypted_and_never_returned(): void
     {
+        config(['services.whatsapp.manual_connect' => true]);
         [$user, $business] = $this->membership();
         $response = $this->actingAs($user)->postJson('/api/v1/whatsapp/connections', [
             'phone_number_id' => 'phone-1', 'business_account_id' => 'account-1', 'access_token' => 'secret-access-token',
