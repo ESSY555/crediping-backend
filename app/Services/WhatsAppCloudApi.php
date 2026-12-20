@@ -120,7 +120,7 @@ class WhatsAppCloudApi
     public function wabaPhoneNumbers(string $token, string $wabaId): array
     {
         $response = $this->call(fn () => Http::withToken($token)->acceptJson()->timeout(15)
-            ->get("{$this->baseUrl()}/{$wabaId}/phone_numbers", ['fields' => 'id,display_phone_number,verified_name,quality_rating,messaging_limit_tier,platform_type,code_verification_status']));
+            ->get("{$this->baseUrl()}/{$wabaId}/phone_numbers", ['fields' => 'id,display_phone_number,verified_name,quality_rating,messaging_limit_tier,platform_type,code_verification_status,is_on_biz_app']));
 
         return $response->json('data', []);
     }
@@ -129,7 +129,7 @@ class WhatsAppCloudApi
     public function phoneNumber(string $token, string $phoneNumberId): array
     {
         $response = $this->call(fn () => Http::withToken($token)->acceptJson()->timeout(15)
-            ->get("{$this->baseUrl()}/{$phoneNumberId}", ['fields' => 'id,display_phone_number,verified_name,quality_rating,messaging_limit_tier,platform_type,code_verification_status']));
+            ->get("{$this->baseUrl()}/{$phoneNumberId}", ['fields' => 'id,display_phone_number,verified_name,quality_rating,messaging_limit_tier,platform_type,code_verification_status,is_on_biz_app']));
 
         return $response->json() ?? [];
     }
@@ -179,7 +179,8 @@ class WhatsAppCloudApi
 
     /**
      * Register the number for Cloud API sending with a two-step PIN. A number
-     * that is already registered (e.g. via Coexistence) is not an error.
+     * that is already registered is not an error. Coexistence numbers skip
+     * this call entirely because they are already registered on the Business app.
      */
     public function registerPhone(string $token, string $phoneNumberId, string $pin): void
     {
@@ -191,6 +192,23 @@ class WhatsAppCloudApi
                 throw $e;
             }
         }
+    }
+
+    /**
+     * Start a one-time WhatsApp Business app data sync. Meta accepts each
+     * sync_type only once per coexistence onboarding.
+     *
+     * @return array{messaging_product?: string, request_id?: string}
+     */
+    public function requestSmbAppSync(string $token, string $phoneNumberId, string $syncType): array
+    {
+        $response = $this->call(fn () => Http::withToken($token)->acceptJson()->timeout(20)
+            ->post("{$this->baseUrl()}/{$phoneNumberId}/smb_app_data", [
+                'messaging_product' => 'whatsapp',
+                'sync_type' => $syncType,
+            ]));
+
+        return $response->json() ?? [];
     }
 
     /**

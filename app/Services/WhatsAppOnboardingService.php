@@ -41,7 +41,7 @@ class WhatsAppOnboardingService
     }
 
     /**
-     * @param  array{code: string, waba_id?: string|null, phone_number_id?: string|null}  $input
+     * @param  array{code: string, waba_id?: string|null, phone_number_id?: string|null, event?: string|null}  $input
      */
     public function connect(Business $business, User $user, array $input): WhatsAppConnection
     {
@@ -51,6 +51,7 @@ class WhatsAppOnboardingService
 
         $reportedWaba = $this->optionalGraphId($input['waba_id'] ?? null, 'WhatsApp account');
         $reportedPhone = $this->optionalGraphId($input['phone_number_id'] ?? null, 'phone number');
+        $signupEvent = strtoupper(trim((string) ($input['event'] ?? '')));
 
         // 1. Token. The popup code is single-use and expires in about five minutes.
         try {
@@ -80,12 +81,18 @@ class WhatsAppOnboardingService
 
         $this->assertNotClaimedElsewhere($business, $phone['id']);
 
-        // 3–4. Webhook + registration. A failure here must not store the token.
+        $coexistence = $signupEvent === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING'
+            || filter_var($phone['is_on_biz_app'] ?? false, FILTER_VALIDATE_BOOLEAN);
+
+        // 3–4. Webhook + registration. Coexistence numbers are already
+        // registered on the WhatsApp Business app, so Meta does not want /register.
         $existing = WhatsAppConnection::query()->where('phone_number_id', $phone['id'])->first();
-        $pin = $existing?->pin_encrypted ?: str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+        $pin = $coexistence ? $existing?->pin_encrypted : ($existing?->pin_encrypted ?: str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT));
         try {
             $this->api->subscribeApp($token, $wabaId);
-            $this->api->registerPhone($token, $phone['id'], $pin);
+            if (!$coexistence) {
+                $this->api->registerPhone($token, $phone['id'], (string) $pin);
+            }
         } catch (WhatsAppApiException $e) {
             Log::warning('WhatsApp Embedded Signup could not subscribe or register the number.', [
                 'business_id' => $business->id,
@@ -104,15 +111,17 @@ class WhatsAppOnboardingService
                 'quality_rating' => $phone['quality_rating'] ?? null,
                 'messaging_limit_tier' => $phone['messaging_limit_tier'] ?? null,
                 'platform_type' => $phone['platform_type'] ?? null,
+                'is_on_biz_app' => $coexistence,
                 'access_token_encrypted' => $token,
                 'pin_encrypted' => $pin,
                 'status' => 'active',
                 'onboarding_source' => WhatsAppConnection::SOURCE_EMBEDDED,
+                'onboarding_flow' => $coexistence ? WhatsAppConnection::FLOW_COEXISTENCE : WhatsAppConnection::FLOW_CLOUD_API,
                 'connected_by' => $user->id,
                 'connected_at' => now(),
                 'webhook_subscribed_at' => now(),
                 'last_verified_at' => now(),
-                'last_error' => null,
+                'last_error' => $coexistence ? 'Synchronizing WhatsApp Business app contacts and chat history. Keep the WhatsApp Business app open.' : null,
             ],
         );
 
@@ -125,6 +134,11 @@ class WhatsAppOnboardingService
 
         // 7. Templates
         $this->syncTemplates($connection);
+
+        // 8. Coexistence: import Business app contacts and history within 24 hours.
+        if ($connection->isCoexistence()) {
+            app(WhatsAppCoexistenceService::class)->startSync($connection->fresh());
+        }
 
         return $connection->fresh();
     }
@@ -265,10 +279,20 @@ class WhatsAppOnboardingService
     /** Apply an account_update webhook (bans, restrictions, verification). */
     public function applyAccountUpdate(WhatsAppConnection $connection, array $value): void
     {
-        $event = $value['event'] ?? '';
+        $event = strtoupper((string) ($value['event'] ?? ''));
         if (in_array($event, ['DISABLED_UPDATE', 'ACCOUNT_RESTRICTION', 'ACCOUNT_VIOLATION'], true)) {
             $connection->update(['status' => 'error', 'last_error' => 'Meta restricted this account: ' . ($value['ban_info']['waba_ban_state'] ?? $event)]);
             $this->notifications->connectionFailure($connection, 'Meta restricted your WhatsApp Business Account. Contact support.');
+        }
+
+        if (in_array($event, ['PARTNER_REMOVED', 'ACCOUNT_OFFBOARDED'], true)) {
+            $reason = $value['disconnection_info']['reason'] ?? $event;
+            $connection->update([
+                'status' => 'disconnected',
+                'access_token_encrypted' => 'revoked',
+                'last_error' => 'WhatsApp Business app disconnected this number from Crediping: ' . $reason,
+            ]);
+            $this->notifications->connectionFailure($connection, 'This WhatsApp number was disconnected from Crediping. You can keep using the WhatsApp Business app, or reconnect from Settings.');
         }
     }
 

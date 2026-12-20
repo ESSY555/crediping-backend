@@ -51,6 +51,7 @@ class WhatsAppEmbeddedSignupTest extends TestCase
             ]),
             'graph.facebook.com/v22.0/waba-9/subscribed_apps' => Http::response(['success' => true]),
             'graph.facebook.com/v22.0/phone-9/register' => Http::response(['success' => true]),
+            'graph.facebook.com/v22.0/phone-9/smb_app_data' => Http::response(['messaging_product' => 'whatsapp', 'request_id' => 'sync-1']),
             'graph.facebook.com/v22.0/cl-1/whatsapp_credit_sharing_and_attach*' => Http::response(['waba_id' => 'waba-9', 'allocation_config_id' => 'alloc-1']),
             'graph.facebook.com/v22.0/waba-9/message_templates?*' => Http::response(['data' => [
                 ['id' => 'tpl-existing', 'name' => 'flowcrm_payment_received', 'status' => 'APPROVED', 'language' => 'en', 'category' => 'UTILITY'],
@@ -139,6 +140,8 @@ class WhatsAppEmbeddedSignupTest extends TestCase
         Http::assertSent(fn (Request $r) => str_contains($r->url(), '/oauth/access_token') && $r['client_secret'] === 'app-secret' && $r['code'] === 'popup-code');
         Http::assertSent(fn (Request $r) => str_contains($r->url(), '/waba-9/subscribed_apps') && $r->hasHeader('Authorization', 'Bearer biz-token'));
         Http::assertSent(fn (Request $r) => str_contains($r->url(), '/phone-9/register') && $r['pin'] === $connection->pin_encrypted);
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), '/smb_app_data'));
+        $this->assertSame('cloud_api', $connection->onboarding_flow);
         Http::assertSent(fn (Request $r) => str_contains($r->url(), '/cl-1/whatsapp_credit_sharing_and_attach') && $r->hasHeader('Authorization', 'Bearer platform-token') && $r['waba_id'] === 'waba-9');
         // Four templates submitted (the fifth already existed on the WABA), with positional placeholders.
         Http::assertSentCount(1 + 1 + 1 + 1 + 1 + 1 + 1 + 4);
@@ -312,5 +315,186 @@ class WhatsAppEmbeddedSignupTest extends TestCase
         $this->assertDatabaseHas('customers', ['business_id' => $current->id, 'phone' => '+2348099990000']);
         $this->assertDatabaseMissing('customers', ['business_id' => $previous->id, 'phone' => '+2348099990000']);
         $this->assertNotNull($user);
+    }
+
+    public function test_coexistence_onboarding_skips_register_and_starts_business_app_sync(): void
+    {
+        $this->configure();
+        $this->fakeGraph([
+            'graph.facebook.com/v22.0/waba-9/phone_numbers*' => Http::response(['data' => [[
+                'id' => 'phone-9', 'display_phone_number' => '+234 801 234 5678', 'verified_name' => 'Pavizs Store',
+                'quality_rating' => 'GREEN', 'messaging_limit_tier' => 'TIER_1K', 'platform_type' => 'CLOUD_API',
+                'is_on_biz_app' => true,
+            ]]]),
+        ]);
+        [$user, $business] = $this->membership();
+
+        $res = $this->actingAs($user)->postJson('/api/v1/whatsapp/embedded-signup', [
+            'code' => 'popup-code',
+            'waba_id' => 'waba-9',
+            'event' => 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING',
+        ])->assertCreated();
+
+        $res->assertJsonPath('data.phone_number_id', 'phone-9')
+            ->assertJsonPath('data.business_account_id', 'waba-9')
+            ->assertJsonPath('data.onboarding_flow', 'coexistence')
+            ->assertJsonPath('data.is_on_biz_app', true)
+            ->assertJsonPath('data.status', 'active')
+            ->assertJsonMissingPath('data.access_token_encrypted');
+
+        $connection = WhatsAppConnection::withoutGlobalScopes()->where('phone_number_id', 'phone-9')->firstOrFail();
+        $this->assertSame($business->id, $connection->business_id);
+        $this->assertSame('biz-token', $connection->access_token_encrypted);
+        $this->assertNull($connection->pin_encrypted);
+        $this->assertNotNull($connection->contacts_sync_requested_at);
+        $this->assertNotNull($connection->history_sync_requested_at);
+        $this->assertSame('sync-1', $connection->contacts_sync_request_id);
+
+        Http::assertSent(fn (Request $r) => str_contains($r->url(), '/waba-9/subscribed_apps'));
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), '/phone-9/register'));
+        Http::assertSent(fn (Request $r) => str_contains($r->url(), '/phone-9/smb_app_data') && $r['sync_type'] === 'smb_app_state_sync');
+        Http::assertSent(fn (Request $r) => str_contains($r->url(), '/phone-9/smb_app_data') && $r['sync_type'] === 'history');
+    }
+
+    public function test_coexistence_sync_webhooks_import_contacts_history_and_echoes_for_the_owning_business(): void
+    {
+        $this->configure();
+        $this->fakeGraph([
+            'graph.facebook.com/v22.0/waba-9/phone_numbers*' => Http::response(['data' => [[
+                'id' => 'phone-9', 'display_phone_number' => '2348012345678', 'verified_name' => 'Pavizs Store',
+                'quality_rating' => 'GREEN', 'platform_type' => 'CLOUD_API', 'is_on_biz_app' => true,
+            ]]]),
+        ]);
+        [$user, $business] = $this->membership();
+        $this->actingAs($user)->postJson('/api/v1/whatsapp/embedded-signup', [
+            'code' => 'popup-code', 'waba_id' => 'waba-9', 'event' => 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING',
+        ])->assertCreated();
+
+        [, $other] = $this->membership('Other');
+
+        $webhook = fn (string $field, array $value) => (new ProcessWhatsAppWebhook([
+            'object' => 'whatsapp_business_account',
+            'entry' => [['id' => 'waba-9', 'changes' => [['field' => $field, 'value' => $value]]]],
+        ]))->handle(app(WhatsAppService::class), app(WhatsAppOnboardingService::class));
+
+        $webhook('smb_app_state_sync', [
+            'metadata' => ['phone_number_id' => 'phone-9', 'display_phone_number' => '2348012345678'],
+            'state_sync' => [[
+                'type' => 'contact',
+                'action' => 'add',
+                'contact' => ['full_name' => 'Pablo Morales', 'phone_number' => '16505551234', 'user_id' => 'US.1349'],
+            ]],
+        ]);
+        $this->assertDatabaseHas('customers', ['business_id' => $business->id, 'name' => 'Pablo Morales', 'whatsapp_user_id' => 'US.1349']);
+        $this->assertDatabaseMissing('customers', ['business_id' => $other->id, 'whatsapp_user_id' => 'US.1349']);
+
+        $webhook('history', [
+            'metadata' => ['phone_number_id' => 'phone-9', 'display_phone_number' => '2348012345678'],
+            'history' => [[
+                'metadata' => ['phase' => 0, 'chunk_order' => 1, 'progress' => 100],
+                'threads' => [[
+                    'id' => '16505551234',
+                    'context' => ['wa_id' => '16505551234', 'user_id' => 'US.1349'],
+                    'messages' => [[
+                        'from' => '16505551234',
+                        'from_user_id' => 'US.1349',
+                        'id' => 'wamid.history-1',
+                        'timestamp' => '1739230970',
+                        'type' => 'text',
+                        'text' => ['body' => 'Thanks!'],
+                        'history_context' => ['status' => 'READ'],
+                    ]],
+                ]],
+            ]],
+        ]);
+        $this->assertDatabaseHas('messages', ['business_id' => $business->id, 'whatsapp_message_id' => 'wamid.history-1', 'body' => 'Thanks!', 'direction' => 'inbound']);
+        $this->assertNotNull(WhatsAppConnection::withoutGlobalScopes()->where('phone_number_id', 'phone-9')->value('history_synced_at'));
+
+        $webhook('smb_message_echoes', [
+            'metadata' => ['phone_number_id' => 'phone-9', 'display_phone_number' => '2348012345678'],
+            'message_echoes' => [[
+                'from' => '2348012345678',
+                'to' => '16505551234',
+                'to_user_id' => 'US.1349',
+                'id' => 'wamid.echo-1',
+                'timestamp' => '1739321024',
+                'type' => 'text',
+                'text' => ['body' => 'Sent from the phone'],
+            ]],
+        ]);
+        $this->assertDatabaseHas('messages', ['business_id' => $business->id, 'whatsapp_message_id' => 'wamid.echo-1', 'direction' => 'outbound', 'body' => 'Sent from the phone']);
+        $this->assertDatabaseMissing('messages', ['business_id' => $other->id, 'whatsapp_message_id' => 'wamid.echo-1']);
+    }
+
+    public function test_declined_history_and_partner_removed_are_recorded_without_dropping_the_business_app(): void
+    {
+        $this->configure();
+        $this->fakeGraph([
+            'graph.facebook.com/v22.0/waba-9/phone_numbers*' => Http::response(['data' => [[
+                'id' => 'phone-9', 'display_phone_number' => '+234 801 234 5678', 'verified_name' => 'Pavizs Store',
+                'platform_type' => 'CLOUD_API', 'is_on_biz_app' => true,
+            ]]]),
+        ]);
+        [$user, $business] = $this->membership();
+        $this->actingAs($user)->postJson('/api/v1/whatsapp/embedded-signup', [
+            'code' => 'popup-code', 'waba_id' => 'waba-9', 'phone_number_id' => 'phone-9',
+            'event' => 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING',
+        ])->assertCreated();
+
+        (new ProcessWhatsAppWebhook([
+            'object' => 'whatsapp_business_account',
+            'entry' => [['id' => 'waba-9', 'changes' => [['field' => 'history', 'value' => [
+                'metadata' => ['phone_number_id' => 'phone-9'],
+                'history' => [['errors' => [['code' => 2593109, 'title' => 'History sync is turned off']]]],
+            ]]]]],
+        ]))->handle(app(WhatsAppService::class), app(WhatsAppOnboardingService::class));
+
+        $connection = WhatsAppConnection::withoutGlobalScopes()->where('phone_number_id', 'phone-9')->firstOrFail();
+        $this->assertNotNull($connection->history_share_declined_at);
+        $this->assertSame('active', $connection->status);
+
+        (new ProcessWhatsAppWebhook([
+            'object' => 'whatsapp_business_account',
+            'entry' => [['id' => 'partner-business', 'changes' => [['field' => 'account_update', 'value' => [
+                'event' => 'PARTNER_REMOVED',
+                'waba_info' => ['waba_id' => 'waba-9'],
+                'disconnection_info' => ['reason' => 'PRIMARY_INACTIVITY', 'initiated_by' => 'SYSTEM'],
+            ]]]]],
+        ]))->handle(app(WhatsAppService::class), app(WhatsAppOnboardingService::class));
+
+        $this->assertSame('disconnected', $connection->fresh()->status);
+        $this->actingAs($user)->getJson('/api/v1/business')->assertJsonPath('data.whatsapp_connected', false);
+        $this->assertDatabaseHas('notifications', ['business_id' => $business->id, 'type' => 'whatsapp_connection_failure']);
+    }
+
+    public function test_failed_coexistence_sync_can_be_retried_without_repeating_a_successful_step(): void
+    {
+        $this->configure();
+        $this->fakeGraph([
+            'graph.facebook.com/v22.0/waba-9/phone_numbers*' => Http::response(['data' => [[
+                'id' => 'phone-9', 'display_phone_number' => '+234 801 234 5678', 'verified_name' => 'Pavizs Store',
+                'platform_type' => 'CLOUD_API', 'is_on_biz_app' => true,
+            ]]]),
+            'graph.facebook.com/v22.0/phone-9/smb_app_data' => Http::sequence()
+                ->push(['messaging_product' => 'whatsapp', 'request_id' => 'contacts-1'])
+                ->push(['error' => ['message' => 'Temporarily unavailable', 'code' => 2]], 500)
+                ->push(['messaging_product' => 'whatsapp', 'request_id' => 'history-1']),
+        ]);
+        [$user] = $this->membership();
+
+        $res = $this->actingAs($user)->postJson('/api/v1/whatsapp/embedded-signup', [
+            'code' => 'popup-code', 'waba_id' => 'waba-9', 'event' => 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING',
+        ])->assertCreated();
+
+        $connection = WhatsAppConnection::withoutGlobalScopes()->findOrFail($res->json('data.id'));
+        $this->assertNotNull($connection->contacts_sync_requested_at);
+        $this->assertNull($connection->history_sync_requested_at);
+        $this->assertStringContainsString('sync pending', (string) $connection->last_error);
+
+        $this->actingAs($user)->postJson("/api/v1/whatsapp/connections/{$connection->id}/retry-setup")->assertOk();
+        $connection->refresh();
+        $this->assertNotNull($connection->history_sync_requested_at);
+        $this->assertSame('history-1', $connection->history_sync_request_id);
+        $this->assertSame(3, collect(Http::recorded())->filter(fn ($pair) => str_contains($pair[0]->url(), '/smb_app_data'))->count());
     }
 }

@@ -13,7 +13,7 @@ class Customer extends Model
     use BelongsToBusiness, SoftDeletes;
 
     protected $fillable = [
-        'name', 'business_name', 'phone', 'email', 'address', 'category',
+        'name', 'business_name', 'phone', 'whatsapp_user_id', 'email', 'address', 'category',
         'notes', 'status',
     ];
 
@@ -117,5 +117,12 @@ class Customer extends Model
                 $q->whereIn('phone_normalized', $candidates)->orWhereIn('phone', $candidates);
             })
             ->first();
+    }
+
+    public static function findByWhatsAppUserId(?string $userId): ?self
+    {
+        $userId = trim((string) $userId);
+
+        return $userId === '' ? null : static::query()->where('whatsapp_user_id', $userId)->first();
     }
 }

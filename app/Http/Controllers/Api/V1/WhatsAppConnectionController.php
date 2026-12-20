@@ -90,6 +90,7 @@ class WhatsAppConnectionController extends ApiController
             'code' => ['required', 'string', 'max:2000'],
             'waba_id' => ['nullable', 'string', 'max:64', 'regex:/^[A-Za-z0-9_-]+$/'],
             'phone_number_id' => ['nullable', 'string', 'max:64', 'regex:/^[A-Za-z0-9_-]+$/'],
+            'event' => ['nullable', 'string', 'in:FINISH,FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING'],
         ]);
 
         $business = Business::query()->findOrFail(TenantManager::businessId());
@@ -193,10 +194,17 @@ class WhatsAppConnectionController extends ApiController
 
         $billing = $connection->credit_line_attached_at ? true : $this->onboarding->attachCreditLine($connection);
         $templates = $this->onboarding->syncTemplates($connection);
+        $sync = true;
+        if ($connection->fresh()->isCoexistence()) {
+            $sync = app(\App\Services\WhatsAppCoexistenceService::class)->startSync($connection->fresh());
+        }
+
+        $fresh = $connection->fresh();
+        $complete = $billing && $sync && (!$fresh->isCoexistence() || !$fresh->coexistenceSyncPending() || ($fresh->contacts_sync_requested_at && $fresh->history_sync_requested_at));
 
         return $this->successResponse(
-            $billing ? 'Setup complete.' : 'Templates synced; billing setup is still pending.',
-            $this->present($connection->fresh()) + ['templates_submitted' => $templates],
+            $complete ? 'Setup complete.' : 'Setup is still pending. Keep the WhatsApp Business app open and try again.',
+            $this->present($fresh) + ['templates_submitted' => $templates],
         );
     }
 
