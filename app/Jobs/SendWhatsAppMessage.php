@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Models\Message;
 use App\Models\ReminderLog;
 use App\Models\ScheduledMessage;
+use App\Models\WhatsAppConnection;
 use App\Services\BroadcastService;
 use App\Services\NotificationService;
 use App\Services\QuotaService;
@@ -62,6 +63,15 @@ class SendWhatsAppMessage implements ShouldQueue
             }
 
             $connection = $message->conversation?->connection;
+            if (!$connection || !$connection->isActive()) {
+                $active = WhatsAppConnection::query()->active()->latest('id')->first();
+                if ($active) {
+                    if ($message->conversation && $message->conversation->whatsapp_connection_id !== $active->id) {
+                        $message->conversation->update(['whatsapp_connection_id' => $active->id]);
+                    }
+                    $connection = $active;
+                }
+            }
             $to = $message->customer?->whatsappNumber();
 
             if (!$connection || !$connection->isActive()) {

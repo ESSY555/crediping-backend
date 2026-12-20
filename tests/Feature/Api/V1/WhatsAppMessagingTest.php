@@ -4,6 +4,7 @@ namespace Tests\Feature\Api\V1;
 
 use App\Jobs\ProcessWhatsAppWebhook;
 use App\Jobs\SendWhatsAppMessage;
+use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\Notification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -240,7 +241,7 @@ class WhatsAppMessagingTest extends TestCase
             'template_id' => $template->id,
         ])->assertCreated()->assertJsonPath(
             'data.body',
-            "Hi Amaka.\n\nfrom {$business->name}\n+234 801 234 5678",
+            "Hi Amaka.\n\nfrom {$business->name}",
         );
     }
 
@@ -500,6 +501,7 @@ class WhatsAppMessagingTest extends TestCase
         [$owner, $business] = $this->membership();
         $manager = \App\Models\User::factory()->create();
         $business->users()->attach($manager->id, ['role' => 'manager', 'status' => 'active']);
+        config(['services.whatsapp.manual_connect' => true]);
 
         $connection = $this->actingAs($owner)->postJson('/api/v1/whatsapp/connections', [
             'phone_number_id' => 'phone-1', 'business_account_id' => 'waba', 'access_token' => 'super-secret-token',
@@ -513,5 +515,40 @@ class WhatsAppMessagingTest extends TestCase
         $this->actingAs($owner)->deleteJson("/api/v1/whatsapp/connections/{$connection['id']}")->assertOk();
         $this->assertDatabaseHas('whatsapp_connections', ['id' => $connection['id'], 'status' => 'disconnected']);
         $this->assertDatabaseHas('audit_logs', ['business_id' => $business->id, 'action' => 'whatsapp_connection.disconnected']);
+    }
+
+    public function test_send_uses_this_business_active_number_when_the_thread_number_is_inactive(): void
+    {
+        Queue::fake([SendWhatsAppMessage::class]);
+        [$user, $business] = $this->membership();
+        $old = $this->connectionFor($business, 'phone-old');
+        $old->update(['status' => 'disconnected', 'access_token_encrypted' => 'old-token']);
+        $current = $this->connectionFor($business, 'phone-current');
+        $current->update(['access_token_encrypted' => 'current-token']);
+
+        [, $other] = $this->membership('Other');
+        $foreign = $this->connectionFor($other, 'phone-foreign');
+        $foreign->update(['access_token_encrypted' => 'foreign-token']);
+
+        $customer = $this->customerFor($business, ['phone' => '+234 803 000 0099']);
+        $conversation = $this->asTenant($business->id, fn () => Conversation::create([
+            'customer_id' => $customer->id,
+            'whatsapp_connection_id' => $old->id,
+            'status' => 'open',
+        ]));
+
+        $messageId = $this->actingAs($user)->postJson('/api/v1/messages', [
+            'conversation_id' => $conversation->id,
+            'customer_id' => $customer->id,
+            'body' => 'Still from us',
+        ])->assertCreated()->json('data.id');
+
+        Http::fake(['graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.current']]], 200)]);
+        (new SendWhatsAppMessage($messageId))->handle(app(\App\Services\WhatsAppCloudApi::class), app(\App\Services\NotificationService::class));
+
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/phone-current/messages')
+            && $request->hasHeader('Authorization', 'Bearer current-token'));
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/phone-foreign/') || str_contains($request->url(), '/phone-old/'));
+        $this->assertSame($current->id, $conversation->fresh()->whatsapp_connection_id);
     }
 }

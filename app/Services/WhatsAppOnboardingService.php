@@ -11,17 +11,18 @@ use Illuminate\Validation\ValidationException;
 use Throwable;
 
 /**
- * "Connect WhatsApp": turns the code from Meta's Embedded Signup popup into
- * a working connection. The business only ever saw a phone number and an
- * OTP; everything below happens on the server:
+ * "Connect WhatsApp": turns the code from Meta's Embedded Signup v4 popup
+ * into a working connection. The business only ever saw a phone number and
+ * an OTP; everything below happens on the server:
  *
  *   1. code → business token (scoped to the WABA the user shared)
- *   2. find the phone number on that WABA
- *   3. subscribe the WABA to our webhook
- *   4. register the number for Cloud API sending
- *   5. bill the WABA to the platform's credit line
- *   6. store the connection
- *   7. submit the platform's standard templates to the WABA
+ *   2. confirm that WABA is one the token was actually granted
+ *   3. find the phone number on that WABA
+ *   4. subscribe the WABA to our webhook
+ *   5. register the number for Cloud API sending
+ *   6. bill the WABA to the platform's credit line
+ *   7. store the connection
+ *   8. submit the platform's standard templates to the WABA
  *
  * Steps 5 and 7 are best-effort: a failure is recorded on the connection and
  * reported, but sending still works and the step can be retried.
@@ -40,7 +41,7 @@ class WhatsAppOnboardingService
     }
 
     /**
-     * @param  array{code: string, waba_id?: string|null, phone_number_id?: string|null}  $input
+     * @param  array{code: string, waba_id?: string|null, phone_number_id?: string|null, event?: string|null}  $input
      */
     public function connect(Business $business, User $user, array $input): WhatsAppConnection
     {
@@ -48,38 +49,59 @@ class WhatsAppOnboardingService
             throw ValidationException::withMessages(['code' => ['WhatsApp connection is not available yet. Please contact support.']]);
         }
 
-        // 1. Token
+        $reportedWaba = $this->optionalGraphId($input['waba_id'] ?? null, 'WhatsApp account');
+        $reportedPhone = $this->optionalGraphId($input['phone_number_id'] ?? null, 'phone number');
+        $signupEvent = strtoupper(trim((string) ($input['event'] ?? '')));
+
+        // 1. Token. The popup code is single-use and expires in about five minutes.
         try {
             $token = $this->api->exchangeCode($input['code']);
         } catch (WhatsAppApiException $e) {
             throw ValidationException::withMessages(['code' => ['WhatsApp did not accept the connection. Please try again.']]);
         }
 
-        // 2. WABA + phone number
-        $wabaId = $input['waba_id'] ?? null;
-        if (!$wabaId) {
-            $wabaId = $this->api->grantedWabaIds($token)[0] ?? null;
+        // 2. WABA. A client-supplied id is accepted only when this token was granted that account.
+        $granted = $this->grantedWabas($token);
+        if ($reportedWaba && $granted !== [] && !in_array($reportedWaba, $granted, true)) {
+            throw ValidationException::withMessages(['code' => ['The WhatsApp account from the signup window does not match the account Meta authorized. Start the connection again.']]);
         }
+
+        $wabaId = $reportedWaba ?: ($granted[0] ?? null);
         if (!$wabaId) {
             throw ValidationException::withMessages(['code' => ['No WhatsApp Business Account was shared. Please complete all steps in the connection window.']]);
         }
 
-        $phone = $this->resolvePhone($token, $wabaId, $input['phone_number_id'] ?? null);
+        $phone = $this->resolvePhone($token, $wabaId, $reportedPhone);
         if (!$phone) {
-            throw ValidationException::withMessages(['code' => ['No phone number was found on the connected WhatsApp Business Account.']]);
+            $message = $reportedPhone
+                ? 'The phone number from the signup window is not on this WhatsApp account. Start the connection again.'
+                : 'No phone number was found on the connected WhatsApp Business Account.';
+            throw ValidationException::withMessages(['code' => [$message]]);
         }
 
         $this->assertNotClaimedElsewhere($business, $phone['id']);
 
-        // 3. Webhook (also used by retry-setup so inbound replies keep arriving)
-        $this->api->subscribeApp($token, $wabaId);
+        $coexistence = $signupEvent === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING'
+            || filter_var($phone['is_on_biz_app'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
-        // 4. Registration (two-step PIN generated and kept for re-registration)
+        // 3–4. Webhook + registration. Coexistence numbers are already
+        // registered on the WhatsApp Business app, so Meta does not want /register.
         $existing = WhatsAppConnection::query()->where('phone_number_id', $phone['id'])->first();
-        $pin = $existing?->pin_encrypted ?: str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-        $this->api->registerPhone($token, $phone['id'], $pin);
+        $pin = $coexistence ? $existing?->pin_encrypted : ($existing?->pin_encrypted ?: str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT));
+        try {
+            $this->api->subscribeApp($token, $wabaId);
+            if (!$coexistence) {
+                $this->api->registerPhone($token, $phone['id'], (string) $pin);
+            }
+        } catch (WhatsAppApiException $e) {
+            Log::warning('WhatsApp Embedded Signup could not subscribe or register the number.', [
+                'business_id' => $business->id,
+                'error' => $e->getMessage(),
+            ]);
+            throw ValidationException::withMessages(['code' => ['WhatsApp could not finish connecting this number. Please try again.']]);
+        }
 
-        // 6. Store (before the best-effort steps so nothing is lost if they fail)
+        // 5. Store (before the best-effort steps so nothing is lost if they fail)
         $connection = WhatsAppConnection::updateOrCreate(
             ['phone_number_id' => $phone['id']],
             [
@@ -89,15 +111,17 @@ class WhatsAppOnboardingService
                 'quality_rating' => $phone['quality_rating'] ?? null,
                 'messaging_limit_tier' => $phone['messaging_limit_tier'] ?? null,
                 'platform_type' => $phone['platform_type'] ?? null,
+                'is_on_biz_app' => $coexistence,
                 'access_token_encrypted' => $token,
                 'pin_encrypted' => $pin,
                 'status' => 'active',
                 'onboarding_source' => WhatsAppConnection::SOURCE_EMBEDDED,
+                'onboarding_flow' => $coexistence ? WhatsAppConnection::FLOW_COEXISTENCE : WhatsAppConnection::FLOW_CLOUD_API,
                 'connected_by' => $user->id,
                 'connected_at' => now(),
                 'webhook_subscribed_at' => now(),
                 'last_verified_at' => now(),
-                'last_error' => null,
+                'last_error' => $coexistence ? 'Synchronizing WhatsApp Business app contacts and chat history. Keep the WhatsApp Business app open.' : null,
             ],
         );
 
@@ -105,11 +129,16 @@ class WhatsAppOnboardingService
         WhatsAppConnection::query()->where('id', '!=', $connection->id)->where('status', 'active')
             ->update(['status' => 'disconnected']);
 
-        // 5. Billing to the platform
+        // 6. Billing to the platform
         $this->attachCreditLine($connection);
 
         // 7. Templates
         $this->syncTemplates($connection);
+
+        // 8. Coexistence: import Business app contacts and history within 24 hours.
+        if ($connection->isCoexistence()) {
+            app(WhatsAppCoexistenceService::class)->startSync($connection->fresh());
+        }
 
         return $connection->fresh();
     }
@@ -250,10 +279,20 @@ class WhatsAppOnboardingService
     /** Apply an account_update webhook (bans, restrictions, verification). */
     public function applyAccountUpdate(WhatsAppConnection $connection, array $value): void
     {
-        $event = $value['event'] ?? '';
+        $event = strtoupper((string) ($value['event'] ?? ''));
         if (in_array($event, ['DISABLED_UPDATE', 'ACCOUNT_RESTRICTION', 'ACCOUNT_VIOLATION'], true)) {
             $connection->update(['status' => 'error', 'last_error' => 'Meta restricted this account: ' . ($value['ban_info']['waba_ban_state'] ?? $event)]);
             $this->notifications->connectionFailure($connection, 'Meta restricted your WhatsApp Business Account. Contact support.');
+        }
+
+        if (in_array($event, ['PARTNER_REMOVED', 'ACCOUNT_OFFBOARDED'], true)) {
+            $reason = $value['disconnection_info']['reason'] ?? $event;
+            $connection->update([
+                'status' => 'disconnected',
+                'access_token_encrypted' => 'revoked',
+                'last_error' => 'WhatsApp Business app disconnected this number from Crediping: ' . $reason,
+            ]);
+            $this->notifications->connectionFailure($connection, 'This WhatsApp number was disconnected from Crediping. You can keep using the WhatsApp Business app, or reconnect from Settings.');
         }
     }
 
@@ -261,20 +300,62 @@ class WhatsAppOnboardingService
 
     private function resolvePhone(string $token, string $wabaId, ?string $phoneNumberId): ?array
     {
-        if ($phoneNumberId) {
-            try {
-                $phone = $this->api->phoneNumber($token, $phoneNumberId);
-                if (!empty($phone['id'])) {
-                    return $phone;
-                }
-            } catch (Throwable) {
-                // fall through to listing
-            }
-        }
-
         $numbers = $this->api->wabaPhoneNumbers($token, $wabaId);
 
+        if ($phoneNumberId) {
+            foreach ($numbers as $phone) {
+                if ((string) ($phone['id'] ?? '') === $phoneNumberId) {
+                    return $phone;
+                }
+            }
+
+            // The list can lag right after Embedded Signup. Accept a direct
+            // lookup only when the WABA has not listed any numbers yet.
+            if ($numbers === []) {
+                try {
+                    $phone = $this->api->phoneNumber($token, $phoneNumberId);
+                    if (!empty($phone['id']) && (string) $phone['id'] === $phoneNumberId) {
+                        return $phone;
+                    }
+                } catch (Throwable) {
+                    return null;
+                }
+            }
+
+            return null;
+        }
+
         return $numbers[0] ?? null;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function grantedWabas(string $token): array
+    {
+        try {
+            return $this->api->grantedWabaIds($token);
+        } catch (Throwable $e) {
+            Log::warning('Could not read WhatsApp token scopes during Embedded Signup.', [
+                'error' => $e->getMessage(),
+            ]);
+
+            return [];
+        }
+    }
+
+    private function optionalGraphId(mixed $value, string $label): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        $id = trim((string) $value);
+        if (!preg_match('/^[A-Za-z0-9_-]{1,64}$/', $id)) {
+            throw ValidationException::withMessages(['code' => ["The {$label} from the signup window was not valid. Start the connection again."]]);
+        }
+
+        return $id;
     }
 
     /** One number can only belong to one Crediping business. */

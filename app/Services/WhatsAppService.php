@@ -110,11 +110,11 @@ class WhatsAppService
 
         $body = $this->appendSignature($body, $business?->name, null);
 
+        // The custom-message template already has its own business_name
+        // parameter, so the typed text stays as the operator wrote it.
         if ($template && $this->isCustomMessageTemplate($template) && isset($variables['message'])) {
-            $rawMessage = (string) ($typedBody ?: $variables['message']);
             $variables['message'] = WhatsAppCloudApi::sanitizeTemplateParam(
-                $this->appendSignature($rawMessage, $business?->name, null),
-                $rawMessage,
+                (string) ($typedBody ?: $variables['message']),
             );
         }
 
@@ -384,18 +384,34 @@ class WhatsAppService
     public function handleIncoming(WhatsAppConnection $connection, array $incoming): ?Message
     {
         $from = Customer::normalizePhone((string) data_get($incoming, 'from'));
+        $userId = data_get($incoming, 'from_user_id');
         $waId = data_get($incoming, 'id');
-        if (!$from || !$waId) {
+        if ((!$from && !$userId) || !$waId) {
             return null;
         }
 
-        $customer = Customer::findByWhatsAppPhone($from);
+        $customer = $from ? Customer::findByWhatsAppPhone($from) : null;
+        $customer ??= Customer::findByWhatsAppUserId(is_string($userId) ? $userId : null);
 
         if (!$customer) {
             // Unknown senders become customers so the conversation is not lost.
-            $customer = Customer::create(['name' => '+' . $from, 'phone' => '+' . $from, 'category' => 'walk-in']);
-        } elseif (!$customer->phone_normalized) {
-            $customer->update(['phone_normalized' => $from]);
+            $customer = Customer::create([
+                'name' => $from ? '+' . $from : (string) $userId,
+                'phone' => $from ? '+' . $from : null,
+                'whatsapp_user_id' => is_string($userId) ? $userId : null,
+                'category' => 'walk-in',
+            ]);
+        } else {
+            $updates = [];
+            if ($from && !$customer->phone_normalized) {
+                $updates['phone_normalized'] = $from;
+            }
+            if (is_string($userId) && $userId !== '' && !$customer->whatsapp_user_id) {
+                $updates['whatsapp_user_id'] = $userId;
+            }
+            if ($updates) {
+                $customer->update($updates);
+            }
         }
 
         // Always land on the thread the agent already has open — not a second
