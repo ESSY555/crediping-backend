@@ -385,8 +385,9 @@ class WhatsAppEmbeddedSignupTest extends TestCase
                 'contact' => ['full_name' => 'Pablo Morales', 'phone_number' => '16505551234', 'user_id' => 'US.1349'],
             ]],
         ]);
-        $this->assertDatabaseHas('customers', ['business_id' => $business->id, 'name' => 'Pablo Morales', 'whatsapp_user_id' => 'US.1349']);
-        $this->assertDatabaseMissing('customers', ['business_id' => $other->id, 'whatsapp_user_id' => 'US.1349']);
+        $this->assertDatabaseHas('whatsapp_synced_contacts', ['business_id' => $business->id, 'name' => 'Pablo Morales', 'whatsapp_user_id' => 'US.1349']);
+        $this->assertDatabaseMissing('whatsapp_synced_contacts', ['business_id' => $other->id, 'whatsapp_user_id' => 'US.1349']);
+        $this->assertDatabaseMissing('customers', ['business_id' => $business->id, 'whatsapp_user_id' => 'US.1349']);
 
         $webhook('history', [
             'metadata' => ['phone_number_id' => 'phone-9', 'display_phone_number' => '2348012345678'],

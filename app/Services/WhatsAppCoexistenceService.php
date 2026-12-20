@@ -49,41 +49,9 @@ class WhatsAppCoexistenceService
 
     public function applyStateSync(WhatsAppConnection $connection, array $value): void
     {
-        foreach (data_get($value, 'state_sync', []) as $item) {
-            if (!is_array($item) || ($item['type'] ?? '') !== 'contact') {
-                continue;
-            }
-
-            $contact = is_array($item['contact'] ?? null) ? $item['contact'] : [];
-            $action = strtolower((string) ($item['action'] ?? 'add'));
-            $customer = $this->resolveCustomer(
-                $contact['phone_number'] ?? null,
-                $contact['user_id'] ?? null,
-                $contact['full_name'] ?? $contact['first_name'] ?? $contact['username'] ?? null,
-                create: $action !== 'remove',
-            );
-
-            if (!$customer) {
-                continue;
-            }
-
-            if ($action === 'remove') {
-                // Keep the CRM record: invoices and payments may already exist.
-                continue;
-            }
-
-            $updates = [];
-            $name = trim((string) ($contact['full_name'] ?? $contact['first_name'] ?? ''));
-            if ($name !== '' && ($customer->name === '' || str_starts_with((string) $customer->name, '+') || $customer->name === $customer->whatsapp_user_id)) {
-                $updates['name'] = $name;
-            }
-            if (!empty($contact['user_id']) && $customer->whatsapp_user_id !== $contact['user_id']) {
-                $updates['whatsapp_user_id'] = $contact['user_id'];
-            }
-            if ($updates) {
-                $customer->update($updates);
-            }
-        }
+        // Persist Meta's contact dataset for later review/import. Do not
+        // create customers here, and do not re-request the one-time sync.
+        app(WhatsAppContactSyncService::class)->storeFromWebhook($connection, $value);
 
         if (!$connection->contacts_synced_at) {
             $connection->update(['contacts_synced_at' => now()]);

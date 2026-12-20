@@ -31,6 +31,7 @@ use App\Http\Controllers\Api\V1\SearchController;
 use App\Http\Controllers\Api\V1\UserController;
 use App\Http\Controllers\Api\V1\WalletController;
 use App\Http\Controllers\Api\V1\WhatsAppConnectionController;
+use App\Http\Controllers\Api\V1\WhatsAppContactSyncController;
 use App\Http\Controllers\Api\V1\WhatsAppWebhookController;
 use App\Http\Middleware\SetTenantContext;
 use Illuminate\Support\Facades\Route;
@@ -89,6 +90,13 @@ Route::prefix('v1')->group(function () {
         // CRM
         Route::get('customers/import/template', [CustomerController::class, 'importTemplate']);
         Route::post('customers/import', [CustomerController::class, 'import'])->middleware('throttle:10,1');
+        Route::get('customers/whatsapp-contacts/status', [WhatsAppContactSyncController::class, 'status']);
+        Route::get('customers/whatsapp-contacts', [WhatsAppContactSyncController::class, 'index']);
+        Route::post('customers/whatsapp-contacts/import', [WhatsAppContactSyncController::class, 'import'])->middleware('throttle:10,1');
+        Route::post('customers/whatsapp-contacts/exclude', [WhatsAppContactSyncController::class, 'exclude']);
+        Route::get('customers/whatsapp-contacts/runs', [WhatsAppContactSyncController::class, 'runs']);
+        Route::get('customers/whatsapp-contacts/runs/{run}', [WhatsAppContactSyncController::class, 'showRun']);
+        Route::post('customers/whatsapp-contacts/runs/{run}/retry', [WhatsAppContactSyncController::class, 'retry'])->middleware('throttle:10,1');
         Route::apiResource('customers', CustomerController::class);
         Route::apiResource('customer-groups', CustomerGroupController::class)
             ->parameters(['customer-groups' => 'customerGroup']);
