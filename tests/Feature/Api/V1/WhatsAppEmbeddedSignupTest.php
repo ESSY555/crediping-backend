@@ -288,6 +288,42 @@ class WhatsAppEmbeddedSignupTest extends TestCase
             ->assertJsonPath('data.messaging_limit_tier', 'TIER_2K');
     }
 
+    public function test_settings_shows_a_daily_limit_only_when_meta_returns_one(): void
+    {
+        $this->configure();
+        $this->fakeGraph();
+        [$user] = $this->membership();
+        $this->actingAs($user)->postJson('/api/v1/whatsapp/embedded-signup', ['code' => 'popup-code', 'waba_id' => 'waba-9'])
+            ->assertCreated();
+
+        $connection = WhatsAppConnection::withoutGlobalScopes()->where('phone_number_id', 'phone-9')->firstOrFail();
+        $connection->update(['messaging_limit_tier' => 'TIER_250']);
+
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        $this->fakeGraph([
+            'graph.facebook.com/v22.0/phone-9?*' => Http::response([
+                'id' => 'phone-9', 'display_phone_number' => '+234 801 234 5678', 'verified_name' => 'Pavizs Store',
+                'quality_rating' => 'GREEN', 'whatsapp_business_manager_messaging_limit' => 'TIER_2K', 'platform_type' => 'CLOUD_API',
+            ]),
+        ]);
+        $this->actingAs($user)->getJson('/api/v1/whatsapp/connections')
+            ->assertOk()
+            ->assertJsonPath('data.0.messaging_limit_tier', 'TIER_2K');
+
+        $connection->update(['messaging_limit_tier' => 'TIER_250']);
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        $this->fakeGraph([
+            'graph.facebook.com/v22.0/phone-9?*' => Http::response([
+                'id' => 'phone-9', 'display_phone_number' => '+234 801 234 5678', 'verified_name' => 'Pavizs Store',
+                'quality_rating' => 'GREEN', 'platform_type' => 'CLOUD_API',
+            ]),
+        ]);
+        $this->actingAs($user)->getJson('/api/v1/whatsapp/connections')
+            ->assertOk()
+            ->assertJsonPath('data.0.messaging_limit_tier', null);
+        $this->assertNull($connection->fresh()->messaging_limit_tier);
+    }
+
     public function test_signup_rejects_a_waba_or_phone_the_token_was_not_granted(): void
     {
         $this->configure();

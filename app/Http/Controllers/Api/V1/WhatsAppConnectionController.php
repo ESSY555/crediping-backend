@@ -21,10 +21,14 @@ class WhatsAppConnectionController extends ApiController
     {
     }
 
-    public function index()
+    public function index(WhatsAppCloudApi $api)
     {
         $connections = WhatsAppConnection::query()->with('connector:id,name')->latest()->get()
-            ->map(fn (WhatsAppConnection $c) => $this->present($c));
+            ->map(function (WhatsAppConnection $connection) use ($api) {
+                $this->syncLimitFromMeta($connection, $api);
+
+                return $this->present($connection);
+            });
 
         return $this->successResponse('WhatsApp connections retrieved successfully.', $connections->values());
     }
@@ -158,17 +162,24 @@ class WhatsAppConnectionController extends ApiController
             $connection->update(['last_error' => $e->getMessage()]);
         }
 
-        $connection->update($ok
-            ? array_filter([
+        if ($ok) {
+            $connection->update(array_filter([
                 'status' => 'active',
                 'last_verified_at' => now(),
-                'last_error' => null,
                 'display_phone_number' => $phone['display_phone_number'] ?? null,
                 'verified_name' => $phone['verified_name'] ?? null,
                 'quality_rating' => $phone['quality_rating'] ?? null,
+            ], fn ($v) => $v !== null) + [
+                'last_error' => null,
+                // Keep the limit only when Meta just returned one.
                 'messaging_limit_tier' => WhatsAppCloudApi::messagingLimit($phone),
-            ], fn ($v) => $v !== null)
-            : ['status' => 'error']);
+            ]);
+        } else {
+            $connection->update([
+                'status' => 'error',
+                'messaging_limit_tier' => null,
+            ]);
+        }
 
         return $ok
             ? $this->successResponse('WhatsApp connection verified.', $this->present($connection->fresh()))
@@ -230,6 +241,31 @@ class WhatsAppConnectionController extends ApiController
         $this->audit->log('whatsapp_connection.disconnected', $connection, null, null, ['status' => 'disconnected']);
 
         return $this->successResponse('WhatsApp connection disconnected successfully.');
+    }
+
+    /**
+     * Show a daily limit only when Meta returns one for this connection.
+     * A stored value is not displayed if Meta cannot be reached.
+     */
+    private function syncLimitFromMeta(WhatsAppConnection $connection, WhatsAppCloudApi $api): void
+    {
+        if (!in_array($connection->status, ['active', 'error'], true)
+            || !$connection->phone_number_id
+            || !$connection->access_token_encrypted
+            || $connection->access_token_encrypted === 'revoked') {
+            $connection->messaging_limit_tier = null;
+
+            return;
+        }
+
+        try {
+            $phone = $api->phoneNumber($connection->access_token_encrypted, $connection->phone_number_id);
+            $limit = WhatsAppCloudApi::messagingLimit($phone);
+            $connection->messaging_limit_tier = $limit;
+            $connection->save();
+        } catch (Throwable) {
+            $connection->messaging_limit_tier = null;
+        }
     }
 
     private function present(WhatsAppConnection $connection): array
