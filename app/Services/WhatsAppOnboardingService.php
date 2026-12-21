@@ -57,6 +57,12 @@ class WhatsAppOnboardingService
         try {
             $token = $this->api->exchangeCode($input['code']);
         } catch (WhatsAppApiException $e) {
+            Log::warning('WhatsApp Embedded Signup code exchange failed.', [
+                'business_id' => $business->id,
+                'meta_code' => $e->getCode(),
+                'http_status' => $e->httpStatus,
+                'error' => $e->getMessage(),
+            ]);
             throw ValidationException::withMessages(['code' => ['WhatsApp did not accept the connection. Please try again.']]);
         }
 
