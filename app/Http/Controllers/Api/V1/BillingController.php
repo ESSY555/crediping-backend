@@ -47,7 +47,7 @@ class BillingController extends ApiController
         $plan = Plan::query()->findOrFail($request->validated('plan_id'));
 
         $paymentRequest = $this->billing->submitPaymentRequest(
-            $this->business(), $request->user(), $plan, $request->file('receipt'), $request->safe()->only('reference', 'note', 'amount_claimed'),
+            $this->business(), $request->user(), $plan, $request->file('receipt'), $request->safe()->only('reference', 'note'),
         );
 
         $this->audit->log('payment_request.submitted', $paymentRequest, null, null, [

@@ -127,7 +127,7 @@ class BillingService
             'method' => PaymentMethod::ManualReceipt,
             'submitted_by' => $user->id,
             'amount' => $plan->price,
-            'amount_claimed' => isset($data['amount_claimed']) ? (float) $data['amount_claimed'] : $plan->price,
+            'amount_claimed' => $plan->price,
             'currency' => $plan->currency,
             'receipt_path' => $path,
             'receipt_name' => $receipt->getClientOriginalName(),

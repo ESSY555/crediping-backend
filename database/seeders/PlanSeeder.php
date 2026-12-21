@@ -61,6 +61,24 @@ class PlanSeeder extends Seeder
             ]);
         }
 
+        foreach ($plans as $index => $plan) {
+            Plan::query()->updateOrCreate(['code' => $plan['code'] . '-yearly'], [
+                'name' => $plan['name'],
+                'description' => $plan['description'],
+                'price' => $plan['price'] * 12,
+                'currency' => 'NGN',
+                'interval_days' => 365,
+                'utility_quota' => $plan['utility_quota'],
+                'marketing_quota' => 0,
+                'allows_broadcasts' => true,
+                'max_team_members' => $plan['max_team_members'],
+                'is_trial_default' => false,
+                'sort_order' => 11 + $index,
+            ]);
+        }
+
+        Plan::query()->where('code', 'yearly')->update(['is_active' => false, 'is_trial_default' => false]);
+
         // The pre-cost-model "pro" tier is superseded by Professional.
         Plan::query()->where('code', 'pro')->update(['is_active' => false, 'is_trial_default' => false]);
     }

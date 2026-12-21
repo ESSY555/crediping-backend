@@ -71,7 +71,7 @@ class BillingAndAdminTest extends TestCase
             ->assertJsonPath('data.plan.allows_broadcasts', false)
             ->assertJsonPath('data.usage.utility.quota', 3)
             ->assertJsonPath('data.subscription', null)
-            ->assertJsonCount(2, 'data.plans');
+            ->assertJsonCount(5, 'data.plans');
 
         $this->actingAs($user)->getJson('/api/v1/business')->assertOk()
             ->assertJsonPath('data.billing.state', 'trial')->assertJsonPath('data.billing.trial_days_left', 14);
@@ -89,7 +89,7 @@ class BillingAndAdminTest extends TestCase
             'amount_claimed' => 14500,
         ], ['Accept' => 'application/json'])->assertCreated();
 
-        $res->assertJsonPath('data.status', 'pending')->assertJsonPath('data.amount', '15000.00')->assertJsonPath('data.amount_claimed', '14500.00')
+        $res->assertJsonPath('data.status', 'pending')->assertJsonPath('data.amount', '15000.00')->assertJsonPath('data.amount_claimed', '15000.00')
             ->assertJsonPath('data.method', 'manual_receipt')->assertJsonMissingPath('data.receipt_path');
         $request = PaymentRequest::withoutGlobalScopes()->findOrFail($res->json('data.id'));
         Storage::disk('local')->assertExists($request->receipt_path);
@@ -398,7 +398,7 @@ class BillingAndAdminTest extends TestCase
             'code' => 'enterprise', 'name' => 'Enterprise+', 'price' => 120000, 'currency' => 'NGN', 'interval_days' => 30,
             'allows_broadcasts' => true, 'marketing_quota' => 25000,
         ])->assertOk()->assertJsonPath('data.name', 'Enterprise+');
-        $this->actingAs($admin)->getJson('/api/v1/admin/plans')->assertOk()->assertJsonCount(3, 'data');
+        $this->actingAs($admin)->getJson('/api/v1/admin/plans')->assertOk()->assertJsonCount(6, 'data');
         $this->actingAs($admin)->deleteJson("/api/v1/admin/plans/{$planId}")->assertOk();
         $this->assertDatabaseMissing('plans', ['id' => $planId]);
 
