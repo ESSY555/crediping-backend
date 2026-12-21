@@ -56,4 +56,12 @@ Inbound messages, delivery receipts and failures arrive through the webhook and 
 php artisan test
 ```
 
-Covers authentication, tenant isolation for every resource, CRM, invoices/PDFs, payments (partial, duplicate, reversal, idempotency), WhatsApp sending/webhooks, broadcasts, scheduling, automated reminders, dashboard/reports, notifications, audit logs and team management.
+
+
+I recommend that Crediping:
+1. Fetches each customer's actual messaging limit from Meta.
+2. Displays their current tier and remaining capacity.
+3. Implements a campaign queue that respects the customer's limit.
+4. Automatically pauses campaigns when the limit is reached.
+5. Resumes sending when Meta's rolling 24-hour allowance becomes available.
+6. Alerts customers when they qualify for a higher messaging tier.

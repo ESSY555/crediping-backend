@@ -7,8 +7,9 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Artisan;
 
 /**
- * Run pending database migrations from a browser when SSH/CLI is unavailable.
- * Protected by MIGRATION_TOKEN; disabled when that env value is empty.
+ * Run pending database migrations and clear cached config from a browser
+ * when SSH/CLI is unavailable. Protected by MIGRATION_TOKEN; disabled when
+ * that env value is empty.
  */
 class MigrateController extends Controller
 {
@@ -24,10 +25,15 @@ class MigrateController extends Controller
         Artisan::call('migrate', ['--force' => true]);
         $migrate = trim(Artisan::output());
 
+        Artisan::call('optimize:clear');
+        $cache = trim(Artisan::output());
+
         Artisan::call('migrate:status');
         $status = trim(Artisan::output());
 
         $body = e($migrate === '' ? 'No artisan output.' : $migrate)
+            . "\n\n"
+            . e($cache === '' ? 'Cache clear produced no output.' : $cache)
             . "\n\n"
             . e($status);
 

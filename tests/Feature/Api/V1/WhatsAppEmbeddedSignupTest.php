@@ -120,6 +120,7 @@ class WhatsAppEmbeddedSignupTest extends TestCase
             ->assertJsonPath('data.display_phone_number', '+234 801 234 5678')
             ->assertJsonPath('data.verified_name', 'Pavizs Store')
             ->assertJsonPath('data.quality', 'green')
+            ->assertJsonPath('data.messaging_limit_tier', 'TIER_1K')
             ->assertJsonPath('data.status', 'active')
             ->assertJsonPath('data.onboarding_source', 'embedded')
             ->assertJsonPath('data.templates.total', 5)
@@ -247,6 +248,8 @@ class WhatsAppEmbeddedSignupTest extends TestCase
         $this->assertDatabaseHas('notifications', ['business_id' => $business->id, 'type' => 'whatsapp_connection_failure', 'title' => 'WhatsApp number flagged']);
         $webhook('phone_number_quality_update', ['display_phone_number' => '+234 801 234 5678', 'event' => 'UPGRADE', 'current_limit' => 'TIER_10K']);
         $this->assertSame('TIER_10K', $connection->fresh()->messaging_limit_tier);
+        $webhook('business_capability_update', ['max_daily_conversations_per_business' => 2000]);
+        $this->assertSame('TIER_2K', $connection->fresh()->messaging_limit_tier);
 
         // Account restricted -> connection in error, sending blocked.
         $webhook('account_update', ['event' => 'DISABLED_UPDATE', 'ban_info' => ['waba_ban_state' => 'DISABLE']]);
@@ -257,6 +260,32 @@ class WhatsAppEmbeddedSignupTest extends TestCase
         (new ProcessWhatsAppWebhook(['entry' => [['id' => 'waba-unknown', 'changes' => [['field' => 'account_update', 'value' => ['event' => 'DISABLED_UPDATE']]]]]]))
             ->handle(app(WhatsAppService::class), app(WhatsAppOnboardingService::class));
         $this->assertTrue(true);
+    }
+
+    public function test_verify_reads_the_portfolio_messaging_limit_when_meta_omits_the_old_tier(): void
+    {
+        $this->configure();
+        $this->fakeGraph([
+            'graph.facebook.com/v22.0/waba-9/phone_numbers*' => Http::response(['data' => [[
+                'id' => 'phone-9', 'display_phone_number' => '+234 801 234 5678', 'verified_name' => 'Pavizs Store',
+                'quality_rating' => 'GREEN', 'whatsapp_business_manager_messaging_limit' => 'TIER_2K', 'platform_type' => 'CLOUD_API',
+            ]]]),
+            'graph.facebook.com/v22.0/phone-9?*' => Http::response([
+                'id' => 'phone-9', 'display_phone_number' => '+234 801 234 5678', 'verified_name' => 'Pavizs Store',
+                'quality_rating' => 'GREEN', 'whatsapp_business_manager_messaging_limit' => 'TIER_2K', 'platform_type' => 'CLOUD_API',
+            ]),
+        ]);
+        [$user] = $this->membership();
+        $this->actingAs($user)->postJson('/api/v1/whatsapp/embedded-signup', ['code' => 'popup-code', 'waba_id' => 'waba-9'])
+            ->assertCreated()
+            ->assertJsonPath('data.messaging_limit_tier', 'TIER_2K');
+
+        $connection = WhatsAppConnection::withoutGlobalScopes()->where('phone_number_id', 'phone-9')->firstOrFail();
+        $connection->update(['messaging_limit_tier' => 'TIER_250']);
+
+        $this->actingAs($user)->postJson("/api/v1/whatsapp/connections/{$connection->id}/verify")
+            ->assertOk()
+            ->assertJsonPath('data.messaging_limit_tier', 'TIER_2K');
     }
 
     public function test_signup_rejects_a_waba_or_phone_the_token_was_not_granted(): void

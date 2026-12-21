@@ -166,7 +166,7 @@ class WhatsAppConnectionController extends ApiController
                 'display_phone_number' => $phone['display_phone_number'] ?? null,
                 'verified_name' => $phone['verified_name'] ?? null,
                 'quality_rating' => $phone['quality_rating'] ?? null,
-                'messaging_limit_tier' => $phone['messaging_limit_tier'] ?? null,
+                'messaging_limit_tier' => WhatsAppCloudApi::messagingLimit($phone),
             ], fn ($v) => $v !== null)
             : ['status' => 'error']);
 

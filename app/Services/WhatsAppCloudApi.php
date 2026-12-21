@@ -120,7 +120,7 @@ class WhatsAppCloudApi
     public function wabaPhoneNumbers(string $token, string $wabaId): array
     {
         $response = $this->call(fn () => Http::withToken($token)->acceptJson()->timeout(15)
-            ->get("{$this->baseUrl()}/{$wabaId}/phone_numbers", ['fields' => 'id,display_phone_number,verified_name,quality_rating,messaging_limit_tier,platform_type,code_verification_status,is_on_biz_app']));
+            ->get("{$this->baseUrl()}/{$wabaId}/phone_numbers", ['fields' => self::PHONE_FIELDS]));
 
         return $response->json('data', []);
     }
@@ -129,10 +129,59 @@ class WhatsAppCloudApi
     public function phoneNumber(string $token, string $phoneNumberId): array
     {
         $response = $this->call(fn () => Http::withToken($token)->acceptJson()->timeout(15)
-            ->get("{$this->baseUrl()}/{$phoneNumberId}", ['fields' => 'id,display_phone_number,verified_name,quality_rating,messaging_limit_tier,platform_type,code_verification_status,is_on_biz_app']));
+            ->get("{$this->baseUrl()}/{$phoneNumberId}", ['fields' => self::PHONE_FIELDS]));
 
         return $response->json() ?? [];
     }
+
+    /**
+     * Meta now sets the daily limit on the business portfolio. The older
+     * phone-level messaging_limit_tier field is no longer returned.
+     */
+    public static function messagingLimit(array $payload): ?string
+    {
+        return self::normalizeMessagingLimit(
+            $payload['whatsapp_business_manager_messaging_limit']
+                ?? $payload['max_daily_conversations_per_business']
+                ?? $payload['max_daily_conversation_per_phone']
+                ?? $payload['max_daily_messages_limit']
+                ?? $payload['messaging_limit_tier']
+                ?? $payload['current_limit']
+                ?? null
+        );
+    }
+
+    public static function normalizeMessagingLimit(mixed $raw): ?string
+    {
+        if ($raw === null || $raw === '') {
+            return null;
+        }
+
+        if (is_numeric($raw)) {
+            return match ((int) $raw) {
+                -1 => 'TIER_UNLIMITED',
+                50 => 'TIER_50',
+                250 => 'TIER_250',
+                1000 => 'TIER_1K',
+                2000 => 'TIER_2K',
+                10000 => 'TIER_10K',
+                100000 => 'TIER_100K',
+                default => ((int) $raw) > 0 ? 'TIER_' . (int) $raw : null,
+            };
+        }
+
+        $value = strtoupper(trim((string) $raw));
+        if ($value === 'UNLIMITED') {
+            return 'TIER_UNLIMITED';
+        }
+        if (!str_starts_with($value, 'TIER_') && preg_match('/^(50|250|1K|2K|10K|100K|UNLIMITED|NOT_SET|UNTIERED)$/', $value)) {
+            return 'TIER_' . $value;
+        }
+
+        return $value !== '' ? $value : null;
+    }
+
+    private const PHONE_FIELDS = 'id,display_phone_number,verified_name,quality_rating,messaging_limit_tier,whatsapp_business_manager_messaging_limit,platform_type,code_verification_status,is_on_biz_app';
 
     /** Route the WABA's webhooks (messages, statuses, template updates) to this app. */
     public function subscribeApp(string $token, string $wabaId): void

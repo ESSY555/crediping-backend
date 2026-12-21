@@ -115,7 +115,7 @@ class WhatsAppOnboardingService
                 'display_phone_number' => $phone['display_phone_number'] ?? null,
                 'verified_name' => $phone['verified_name'] ?? null,
                 'quality_rating' => $phone['quality_rating'] ?? null,
-                'messaging_limit_tier' => $phone['messaging_limit_tier'] ?? null,
+                'messaging_limit_tier' => WhatsAppCloudApi::messagingLimit($phone),
                 'platform_type' => $phone['platform_type'] ?? null,
                 'is_on_biz_app' => $coexistence,
                 'access_token_encrypted' => $token,
@@ -257,11 +257,12 @@ class WhatsAppOnboardingService
     /** Apply a phone_number_quality_update webhook. */
     public function applyQualityUpdate(WhatsAppConnection $connection, array $value): void
     {
-        // Events: ONBOARDING, UPGRADE, DOWNGRADE, FLAGGED, UNFLAGGED; current_limit e.g. TIER_1K.
+        // Events: ONBOARDING, UPGRADE, DOWNGRADE, FLAGGED, UNFLAGGED.
         $event = strtoupper((string) ($value['event'] ?? ''));
         $updates = [];
-        if (!empty($value['current_limit'])) {
-            $updates['messaging_limit_tier'] = $value['current_limit'];
+        $limit = WhatsAppCloudApi::messagingLimit($value);
+        if ($limit) {
+            $updates['messaging_limit_tier'] = $limit;
         }
         if ($event === 'FLAGGED') {
             $updates['quality_rating'] = 'RED';
@@ -279,6 +280,15 @@ class WhatsAppOnboardingService
                 'Meta flagged the quality of your WhatsApp number. Sending may be limited until it recovers — avoid messaging customers who did not ask to hear from you.',
                 ['connection_id' => $connection->id],
             );
+        }
+    }
+
+    /** Apply a business_capability_update webhook for the portfolio messaging limit. */
+    public function applyCapabilityUpdate(WhatsAppConnection $connection, array $value): void
+    {
+        $limit = WhatsAppCloudApi::messagingLimit($value);
+        if ($limit) {
+            $connection->update(['messaging_limit_tier' => $limit]);
         }
     }
 

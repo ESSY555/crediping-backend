@@ -194,6 +194,7 @@ class ProcessWhatsAppWebhook implements ShouldQueue
                 match ($field) {
                     'message_template_status_update' => $onboarding->applyTemplateStatus($connection, $value),
                     'phone_number_quality_update' => $onboarding->applyQualityUpdate($connection, $value),
+                    'business_capability_update' => $onboarding->applyCapabilityUpdate($connection, $value),
                     'account_update' => $onboarding->applyAccountUpdate($connection, $value),
                     default => Log::info("Unhandled WhatsApp webhook field {$field}"),
                 };

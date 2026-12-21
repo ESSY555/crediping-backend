@@ -26,12 +26,15 @@ class MigrateRouteTest extends TestCase
         $response->assertOk();
         $response->assertSee('Nothing to migrate.');
         $response->assertSee('Migration name');
+        $response->assertSee('config');
+        $response->assertSee('cache');
     }
 
     public function test_migrate_route_accepts_token_as_path(): void
     {
         $this->get('/migrate/testing-migrate-token')
             ->assertOk()
-            ->assertSee('Nothing to migrate.');
+            ->assertSee('Nothing to migrate.')
+            ->assertSee('cache');
     }
 }

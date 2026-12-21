@@ -102,7 +102,7 @@ return [
     'key' => env('APP_KEY'),
 
     /*
-    | Browser-run migrations (GET /migrate?token=...). Leave empty to disable.
+    | Browser-run migrations and cache clear (GET /migrate?token=...). Leave empty to disable.
     */
     'migration_token' => env('MIGRATION_TOKEN', ''),
 
