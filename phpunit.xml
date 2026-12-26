@@ -33,6 +33,8 @@
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>
         <env name="MIGRATION_TOKEN" value="testing-migrate-token"/>
+        <env name="META_API_RETRY_MAX" value="1"/>
+        <env name="META_API_PACE_ENABLED" value="false"/>
         <env name="MAIL_MAILER" value="array"/>
     </php>
 </phpunit>

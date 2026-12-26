@@ -34,6 +34,15 @@ class WhatsAppCoexistenceService
         }
 
         $ok = true;
+        $webhookError = null;
+
+        try {
+            $this->api->ensureCoexistenceWebhookFields();
+        } catch (Throwable $e) {
+            Log::warning("WhatsApp coexistence webhook fields could not be confirmed for connection {$connection->id}: {$e->getMessage()}");
+            $webhookError = $e->getMessage();
+            $ok = false;
+        }
 
         if (!$connection->contacts_sync_requested_at) {
             $ok = $this->requestSync($connection, 'smb_app_state_sync', 'contacts_sync_requested_at', 'contacts_sync_request_id') && $ok;
@@ -42,6 +51,10 @@ class WhatsAppCoexistenceService
 
         if (!$connection->history_sync_requested_at) {
             $ok = $this->requestSync($connection, 'history', 'history_sync_requested_at', 'history_sync_request_id') && $ok;
+        }
+
+        if ($webhookError) {
+            $connection->update(['last_error' => 'WhatsApp Business app sync pending: ' . $webhookError]);
         }
 
         return $ok;

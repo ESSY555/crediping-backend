@@ -29,8 +29,10 @@ class WhatsAppEmbeddedSignupTest extends TestCase
             'services.whatsapp.app_id' => '123456',
             'services.whatsapp.app_secret' => 'app-secret',
             'services.whatsapp.embedded_signup_config_id' => 'cfg-1',
+            'services.whatsapp.verify_token' => 'verify-token',
             'services.whatsapp.platform_token' => 'platform-token',
             'services.whatsapp.credit_line_id' => 'cl-1',
+            'services.whatsapp.credit_line_currency' => 'USD',
             'services.whatsapp.graph_url' => 'https://graph.facebook.com/v22.0',
             'services.whatsapp.manual_connect' => false,
         ]);
@@ -50,9 +52,23 @@ class WhatsAppEmbeddedSignupTest extends TestCase
                 'quality_rating' => 'GREEN', 'messaging_limit_tier' => 'TIER_1K', 'platform_type' => 'CLOUD_API',
             ]),
             'graph.facebook.com/v22.0/waba-9/subscribed_apps' => Http::response(['success' => true]),
+            'graph.facebook.com/v22.0/waba-9?fields=*' => Http::response(['id' => 'waba-9', 'currency' => 'USD', 'primary_funding_id' => 'fund-1']),
             'graph.facebook.com/v22.0/phone-9/register' => Http::response(['success' => true]),
             'graph.facebook.com/v22.0/phone-9/smb_app_data' => Http::response(['messaging_product' => 'whatsapp', 'request_id' => 'sync-1']),
             'graph.facebook.com/v22.0/cl-1/whatsapp_credit_sharing_and_attach*' => Http::response(['waba_id' => 'waba-9', 'allocation_config_id' => 'alloc-1']),
+            'graph.facebook.com/v22.0/123456/subscriptions*' => Http::response(['data' => [[
+                'object' => 'whatsapp_business_account',
+                'callback_url' => 'https://example.test/api/v1/webhooks/whatsapp',
+                'fields' => [
+                    ['name' => 'messages'],
+                    ['name' => 'message_template_status_update'],
+                    ['name' => 'phone_number_quality_update'],
+                    ['name' => 'account_update'],
+                    ['name' => 'history'],
+                    ['name' => 'smb_app_state_sync'],
+                    ['name' => 'smb_message_echoes'],
+                ],
+            ]]]),
             'graph.facebook.com/v22.0/waba-9/message_templates?*' => Http::response(['data' => [
                 ['id' => 'tpl-existing', 'name' => 'flowcrm_payment_received', 'status' => 'APPROVED', 'language' => 'en', 'category' => 'UTILITY'],
             ]]),
@@ -142,9 +158,9 @@ class WhatsAppEmbeddedSignupTest extends TestCase
         Http::assertSent(fn (Request $r) => str_contains($r->url(), '/phone-9/register') && $r['pin'] === $connection->pin_encrypted);
         Http::assertNotSent(fn (Request $r) => str_contains($r->url(), '/smb_app_data'));
         $this->assertSame('cloud_api', $connection->onboarding_flow);
-        Http::assertSent(fn (Request $r) => str_contains($r->url(), '/cl-1/whatsapp_credit_sharing_and_attach') && $r->hasHeader('Authorization', 'Bearer platform-token') && $r['waba_id'] === 'waba-9');
+        Http::assertSent(fn (Request $r) => str_contains($r->url(), '/cl-1/whatsapp_credit_sharing_and_attach') && $r->hasHeader('Authorization', 'Bearer platform-token') && $r['waba_id'] === 'waba-9' && $r['waba_currency'] === 'USD');
         // Four templates submitted (the fifth already existed on the WABA), with positional placeholders.
-        Http::assertSentCount(1 + 1 + 1 + 1 + 1 + 1 + 1 + 4);
+        Http::assertSentCount(1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 4);
         Http::assertSent(fn (Request $r) => $r->method() === 'POST' && str_ends_with($r->url(), '/waba-9/message_templates')
             && $r['name'] === 'flowcrm_invoice_sent' && $r['category'] === 'UTILITY'
             && str_contains($r['components'][0]['text'], '{{1}}') && !str_contains($r['components'][0]['text'], 'customer_name'));
@@ -497,5 +513,72 @@ class WhatsAppEmbeddedSignupTest extends TestCase
         $this->assertNotNull($connection->history_sync_requested_at);
         $this->assertSame('history-1', $connection->history_sync_request_id);
         $this->assertSame(3, collect(Http::recorded())->filter(fn ($pair) => str_contains($pair[0]->url(), '/smb_app_data'))->count());
+    }
+
+    public function test_billing_stays_pending_until_the_platform_credit_line_is_shared(): void
+    {
+        $this->configure();
+        config([
+            'services.whatsapp.platform_token' => null,
+            'services.whatsapp.credit_line_id' => null,
+        ]);
+        $this->fakeGraph();
+        [$user] = $this->membership();
+
+        $res = $this->actingAs($user)->postJson('/api/v1/whatsapp/embedded-signup', [
+            'code' => 'popup-code', 'waba_id' => 'waba-9', 'phone_number_id' => 'phone-9',
+        ])->assertCreated();
+
+        $connection = WhatsAppConnection::withoutGlobalScopes()->findOrFail($res->json('data.id'));
+        $this->assertSame('active', $connection->status);
+        $this->assertNull($connection->credit_line_attached_at);
+        $this->assertStringContainsString('Credit line sharing is not configured', (string) $connection->last_error);
+        $this->assertStringNotContainsString('Add a payment method', (string) $connection->last_error);
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), 'whatsapp_credit_sharing_and_attach'));
+    }
+
+    public function test_credit_line_sharing_uses_a_meta_supported_currency(): void
+    {
+        $this->configure();
+        config(['services.whatsapp.credit_line_currency' => 'NGN']);
+        $this->fakeGraph([
+            'graph.facebook.com/v22.0/waba-9?fields=*' => Http::response(['id' => 'waba-9', 'currency' => 'NGN', 'primary_funding_id' => 'fund-1']),
+        ]);
+        [$user] = $this->membership();
+
+        $this->actingAs($user)->postJson('/api/v1/whatsapp/embedded-signup', [
+            'code' => 'popup-code', 'waba_id' => 'waba-9', 'phone_number_id' => 'phone-9',
+        ])->assertCreated();
+
+        Http::assertSent(fn (Request $r) => str_contains($r->url(), '/cl-1/whatsapp_credit_sharing_and_attach') && $r['waba_currency'] === 'USD');
+    }
+
+    public function test_coexistence_setup_subscribes_the_app_to_history_and_contact_webhooks(): void
+    {
+        $this->configure();
+        config(['app.url' => 'https://example.test']);
+        $this->fakeGraph([
+            'graph.facebook.com/v22.0/waba-9/phone_numbers*' => Http::response(['data' => [[
+                'id' => 'phone-9', 'display_phone_number' => '+234 801 234 5678', 'verified_name' => 'Pavizs Store',
+                'quality_rating' => 'GREEN', 'platform_type' => 'CLOUD_API', 'is_on_biz_app' => true,
+            ]]]),
+            'graph.facebook.com/v22.0/123456/subscriptions*' => Http::sequence()
+                ->push(['data' => [[
+                    'object' => 'whatsapp_business_account',
+                    'callback_url' => 'https://example.test/api/v1/webhooks/whatsapp',
+                    'fields' => [['name' => 'messages']],
+                ]]])
+                ->push(['success' => true]),
+        ]);
+        [$user] = $this->membership();
+
+        $this->actingAs($user)->postJson('/api/v1/whatsapp/embedded-signup', [
+            'code' => 'popup-code', 'waba_id' => 'waba-9', 'event' => 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING',
+        ])->assertCreated();
+
+        Http::assertSent(fn (Request $r) => $r->method() === 'POST' && str_contains($r->url(), '/123456/subscriptions')
+            && str_contains((string) $r['fields'], 'history')
+            && str_contains((string) $r['fields'], 'smb_app_state_sync')
+            && str_contains((string) $r['fields'], 'smb_message_echoes'));
     }
 }

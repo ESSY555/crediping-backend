@@ -38,6 +38,11 @@ class WhatsAppWebhookController extends ApiController
             return response()->json(['success' => true], 200);
         }
 
+        $duplicateKey = 'meta:webhook:' . hash('sha256', $request->getContent());
+        if (\Illuminate\Support\Facades\Cache::has($duplicateKey)) {
+            return response()->json(['success' => true], 200);
+        }
+
         Log::info('WhatsApp webhook received', ['entries' => count($payload['entry'] ?? [])]);
 
         // Handle inbound replies in the request so they are stored even when
@@ -47,8 +52,12 @@ class WhatsAppWebhookController extends ApiController
                 app(\App\Services\WhatsAppService::class),
                 app(\App\Services\WhatsAppOnboardingService::class),
             );
+            \Illuminate\Support\Facades\Cache::put($duplicateKey, 1, 120);
+            app(\App\Services\MetaApiMonitor::class)->heartbeat('webhook', true);
         } catch (\Throwable $e) {
             Log::error('WhatsApp webhook processing failed; queued for retry.', ['error' => $e->getMessage()]);
+            app(\App\Services\MetaApiMonitor::class)->heartbeat('webhook', false, $e->getMessage());
+            app(\App\Services\MetaApiMonitor::class)->alert('warning', 'webhook_failure', 'WhatsApp webhook processing failed', $e->getMessage());
             ProcessWhatsAppWebhook::dispatch($payload);
         }
 

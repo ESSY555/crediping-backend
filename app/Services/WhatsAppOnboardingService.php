@@ -153,18 +153,38 @@ class WhatsAppOnboardingService
         $connection->update(['webhook_subscribed_at' => now()]);
     }
 
-    /** Best-effort: bill this WABA to the platform's credit line. */
+    /** Best-effort: bill this WABA to Crediping's Meta credit line so the business pays Crediping, not Meta. */
     public function attachCreditLine(WhatsAppConnection $connection): bool
     {
         try {
-            $this->api->attachCreditLine($connection->business_account_id);
-            $connection->update(['credit_line_attached_at' => now()]);
+            $billing = [];
+            if ($connection->access_token_encrypted && $connection->business_account_id) {
+                try {
+                    $billing = $this->api->wabaBilling($connection->access_token_encrypted, $connection->business_account_id);
+                } catch (Throwable $e) {
+                    Log::info("WhatsApp billing lookup skipped for WABA {$connection->business_account_id}: {$e->getMessage()}");
+                }
+            }
+
+            $this->api->attachCreditLine($connection->business_account_id, $billing['currency'] ?? null);
+            $this->markBillingReady($connection);
+
             return true;
         } catch (Throwable $e) {
             Log::warning("Credit line attach failed for WABA {$connection->business_account_id}: {$e->getMessage()}");
             $connection->update(['last_error' => 'Billing setup pending: ' . $e->getMessage()]);
+
             return false;
         }
+    }
+
+    private function markBillingReady(WhatsAppConnection $connection): void
+    {
+        $updates = ['credit_line_attached_at' => now()];
+        if (is_string($connection->last_error) && str_starts_with($connection->last_error, 'Billing setup pending:')) {
+            $updates['last_error'] = null;
+        }
+        $connection->update($updates);
     }
 
     /**
@@ -246,6 +266,8 @@ class WhatsAppOnboardingService
             'status' => $this->mapStatus($value['event'] ?? ''),
             'rejection_reason' => $value['reason'] ?? null,
         ]);
+
+        app(\App\Services\MetaApiCache::class)->forgetWaba($connection->business_id, $connection->business_account_id, $connection->phone_number_id);
     }
 
     /** Apply a phone_number_quality_update webhook. */
@@ -265,6 +287,8 @@ class WhatsAppOnboardingService
         if ($updates) {
             $connection->update($updates);
         }
+
+        app(\App\Services\MetaApiCache::class)->forgetWaba($connection->business_id, $connection->business_account_id, $connection->phone_number_id);
 
         if ($event === 'FLAGGED') {
             $this->notifications->notify(

@@ -148,6 +148,7 @@ class WhatsAppConnectionController extends ApiController
     public function verify(int $connection, WhatsAppCloudApi $api)
     {
         $connection = WhatsAppConnection::query()->findOrFail($connection);
+        app(\App\Services\MetaApiCache::class)->forgetWaba($connection->business_id, $connection->business_account_id, $connection->phone_number_id);
 
         try {
             $phone = $api->phoneNumber($connection->access_token_encrypted, $connection->phone_number_id);

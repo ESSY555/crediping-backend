@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\V1\Admin\DashboardController as AdminDashboardContr
 use App\Http\Controllers\Api\V1\Admin\PaymentRequestController as AdminPaymentRequestController;
 use App\Http\Controllers\Api\V1\Admin\PaymentSettingController as AdminPaymentSettingController;
 use App\Http\Controllers\Api\V1\Admin\PlanController as AdminPlanController;
+use App\Http\Controllers\Api\V1\Admin\ApiMonitoringController;
 use App\Http\Controllers\Api\V1\Admin\SystemController as AdminSystemController;
 use App\Http\Controllers\Api\V1\Admin\TopupRequestController as AdminTopupRequestController;
 use App\Http\Controllers\Api\V1\Admin\BulkEmailController;
@@ -238,6 +239,14 @@ Route::prefix('v1')->group(function () {
         Route::get('whatsapp/connections', [AdminSystemController::class, 'connections']);
         Route::get('audit-logs', [AdminSystemController::class, 'auditLogs']);
         Route::get('system', [AdminSystemController::class, 'status']);
+
+        Route::get('api-monitoring', [ApiMonitoringController::class, 'overview']);
+        Route::get('api-monitoring/charts', [ApiMonitoringController::class, 'charts']);
+        Route::get('api-monitoring/endpoints', [ApiMonitoringController::class, 'endpoints']);
+        Route::get('api-monitoring/accounts', [ApiMonitoringController::class, 'accounts']);
+        Route::get('api-monitoring/errors', [ApiMonitoringController::class, 'errors']);
+        Route::get('api-monitoring/alerts', [ApiMonitoringController::class, 'alerts']);
+        Route::post('api-monitoring/alerts/{alert}/acknowledge', [ApiMonitoringController::class, 'acknowledge']);
         Route::post('system/failed-jobs/retry', [AdminSystemController::class, 'retryFailedJobs']);
         Route::delete('system/failed-jobs', [AdminSystemController::class, 'flushFailedJobs']);
     });

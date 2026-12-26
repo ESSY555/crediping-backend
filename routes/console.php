@@ -14,3 +14,6 @@ Schedule::command('reminders:process')->dailyAt('09:00')->withoutOverlapping();
 
 // Subscriptions roll to "expired" and renewal reminders go out once a day.
 Schedule::command('subscriptions:expire')->dailyAt('00:10')->withoutOverlapping();
+
+// Keep Meta API monitoring history within the configured retention window.
+Schedule::command('meta-api:prune')->dailyAt('00:20')->withoutOverlapping();

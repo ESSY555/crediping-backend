@@ -50,8 +50,10 @@ return [
         */
         'embedded_signup_config_id' => env('WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID'),
         'platform_token' => env('WHATSAPP_PLATFORM_TOKEN'),
+        'platform_business_id' => env('WHATSAPP_PLATFORM_BUSINESS_ID'),
         'credit_line_id' => env('WHATSAPP_CREDIT_LINE_ID'),
-        'credit_line_currency' => env('WHATSAPP_CREDIT_LINE_CURRENCY', 'NGN'),
+        // Meta credit-line sharing accepts AUD, EUR, GBP, IDR, INR and USD.
+        'credit_line_currency' => env('WHATSAPP_CREDIT_LINE_CURRENCY', 'USD'),
         // Local development only: lets owners paste a phone number id + token
         // by hand instead of going through Embedded Signup.
         'manual_connect' => (bool) env('WHATSAPP_MANUAL_CONNECT', false),
